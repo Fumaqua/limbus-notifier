@@ -40,7 +40,8 @@ jobs:
         env:
           LLM_PROVIDER: deepseek
           LLM_BASE_URL: https://api.deepseek.com
-          LLM_MODEL: deepseek-chat
+          LLM_MODEL: deepseek-flash
+          LLM_SUPPORT_VISION: "true"
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           STEAM_APP_ID: "1973530"

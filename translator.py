@@ -15,7 +15,7 @@ from google.genai import types
 
 logger = logging.getLogger(__name__)
 
-_MAX_IMAGES = 5
+_MAX_IMAGES = 12
 _IMAGE_TIMEOUT = 15
 
 
@@ -193,7 +193,7 @@ class LimbusTranslator:
             "Content-Type": "application/json",
         }
 
-        resp = requests.post(endpoint, json=payload, headers=headers, timeout=60)
+        resp = requests.post(endpoint, json=payload, headers=headers, timeout=300)
         resp.raise_for_status()
         data = resp.json()
 
