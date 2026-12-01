@@ -2,11 +2,13 @@ name: Limbus Steam Notifier
 
 on:
   schedule:
-    # ??10 ???????????UTC ?????itHub ?????????????????    - cron: "*/10 * * * *"
-  workflow_dispatch: # ?????Actions ?????????
+    # 每 30 分鐘啟動一輪；每輪持續監控 55 分鐘、每 60 秒檢查一次 Steam。
+    # 上一輪還在跑時，新一輪會排隊等待，接手後幾乎無縫銜接。
+    - cron: "*/30 * * * *"
+  workflow_dispatch: # 允許在 Actions 頁面手動執行
 
 permissions:
-  contents: write # ????? sent_items.db ??? repo
+  contents: write # 需要把 sent_items.db 推回 repo
 
 concurrency:
   group: limbus-notifier
@@ -15,7 +17,7 @@ concurrency:
 jobs:
   notify:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 65
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -29,7 +31,12 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Check Steam and push to Discord
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Monitor Steam and push to Discord (55 min, every 60s)
         env:
           LLM_PROVIDER: deepseek
           LLM_BASE_URL: https://api.deepseek.com
@@ -38,16 +45,17 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           STEAM_APP_ID: "1973530"
           TWITTER_RSS_URL: ""
-        run: python main.py --once
+          POLL_INTERVAL_SECONDS: "60"
+        run: python main.py --duration-minutes 55 --git-sync
 
-      - name: Save sent records
+      - name: Save sent records (safety net)
+        if: always()
         run: |
           if [ -n "$(git status --porcelain sent_items.db)" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add sent_items.db
             git commit -m "chore: update sent records [skip ci]"
-            git push
+            git pull --rebase origin HEAD
+            git push origin HEAD
           else
-            echo "No new items."
+            echo "No pending records."
           fi

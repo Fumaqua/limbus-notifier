@@ -1,12 +1,13 @@
-"""Limbus Company 情報即時監控與翻譯推播系統主程式。"""
+﻿"""Limbus Company 情報即時監控與翻譯推播系統主程式。"""
 
 from __future__ import annotations
 
 import argparse
 import logging
+import subprocess
 import sys
 import time
-from typing import Any
+from typing import Any, Callable
 
 from config import Config
 from db import SentItemsDB
@@ -68,8 +69,9 @@ def run_once(
     db: SentItemsDB,
     translator: LimbusTranslator,
     notifier: DiscordNotifier,
+    on_sent: Callable[[], None] | None = None,
 ) -> None:
-    """單次檢查、翻譯與推播流程。"""
+    """單次檢查、翻譯與推播流程。on_sent 會在每則推播成功並記錄後呼叫。"""
     items = _collect_items(config, count=5)
 
     for item in items:
@@ -86,6 +88,8 @@ def run_once(
             notifier.send(item, translated)
             db.mark_as_sent(source, item_id)
             logger.info("完成推播並記錄：%s (%s)", title, item_id)
+            if on_sent is not None:
+                on_sent()
         except Exception:
             logger.exception("處理情報失敗 [%s] %s (%s)，將於下次輪詢重試。", source, title, item_id)
 
@@ -104,6 +108,17 @@ def main() -> int:
         "--once",
         action="store_true",
         help="單次執行模式：執行一次檢查與推播後結束。",
+    )
+    parser.add_argument(
+        "--duration-minutes",
+        type=float,
+        default=0,
+        help="常駐模式的執行時間上限（分鐘），時間到自動結束；0 表示不限。",
+    )
+    parser.add_argument(
+        "--git-sync",
+        action="store_true",
+        help="每推播一則就把 sent_items.db commit 並 push 回遠端（GitHub Actions 用）。",
     )
     args = parser.parse_args()
 
@@ -136,18 +151,54 @@ def main() -> int:
         run_once(config, db, translator, notifier)
         return 0
 
-    logger.info("啟動常駐監控模式，輪詢間隔：%d 秒。", config.poll_interval_seconds)
+    on_sent = git_sync_sent_records if args.git_sync else None
+    deadline = (
+        time.monotonic() + args.duration_minutes * 60
+        if args.duration_minutes and args.duration_minutes > 0
+        else None
+    )
+
+    logger.info(
+        "啟動常駐監控模式，輪詢間隔：%d 秒%s。",
+        config.poll_interval_seconds,
+        f"，持續 {args.duration_minutes} 分鐘" if deadline else "",
+    )
     while True:
         try:
-            run_once(config, db, translator, notifier)
+            run_once(config, db, translator, notifier, on_sent=on_sent)
         except Exception:
             logger.exception("輪詢週期發生未預期錯誤。")
+
+        if deadline is not None and time.monotonic() + config.poll_interval_seconds > deadline:
+            logger.info("已達設定的執行時間，結束本輪監控。")
+            return 0
 
         try:
             time.sleep(config.poll_interval_seconds)
         except KeyboardInterrupt:
             logger.info("收到中斷訊號，結束監控服務。")
             return 0
+
+
+def git_sync_sent_records() -> None:
+    """將 sent_items.db 立即 commit 並推回 Git 遠端（供 GitHub Actions 長時間執行使用）。"""
+    try:
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "sent_items.db"],
+            capture_output=True, text=True, check=True,
+        )
+        if not status.stdout.strip():
+            return
+        subprocess.run(["git", "add", "sent_items.db"], check=True)
+        subprocess.run(
+            ["git", "commit", "-q", "-m", "chore: update sent records [skip ci]"],
+            check=True,
+        )
+        subprocess.run(["git", "pull", "-q", "--rebase", "origin", "HEAD"], check=True)
+        subprocess.run(["git", "push", "-q", "origin", "HEAD"], check=True)
+        logger.info("已將推播紀錄同步回 Git 遠端。")
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        logger.exception("同步推播紀錄至 Git 失敗，將於下次推播時再試。")
 
 
 if __name__ == "__main__":
