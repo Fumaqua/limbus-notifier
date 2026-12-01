@@ -48,7 +48,7 @@ jobs:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           STEAM_APP_ID: "1973530"
-          TWITTER_RSS_URL: ""
+          TWITTER_RSS_URL: "https://keep.md/api/x-rss/LimbusCompany_B.xml?content=posts"
           POLL_INTERVAL_SECONDS: "60"
         run: python main.py --duration-minutes 55 --git-sync
 

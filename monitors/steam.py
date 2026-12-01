@@ -18,6 +18,7 @@ STEAM_CLAN_IMAGE_BASE = "https://clan.fastly.steamstatic.com/images"
 _BBCODE_IMG_SRC_RE = re.compile(r"\[img\s+src=[\"']?([^\"'\]\s]+)[\"']?[^\]]*\](?:\[/img\])?", re.IGNORECASE)
 
 _BBCODE_IMG_RE = re.compile(r"\[img\](.*?)\[/img\]", re.IGNORECASE | re.DOTALL)
+_BBCODE_YT_RE = re.compile(r"\[previewyoutube=([A-Za-z0-9_-]+)[^\]]*\](?:\[/previewyoutube\])?", re.IGNORECASE)
 _BBCODE_URL_RE = re.compile(r"\[url=(.*?)\](.*?)\[/url\]", re.IGNORECASE | re.DOTALL)
 _BBCODE_SIMPLE_TAG_RE = re.compile(r"\[/?[a-zA-Z0-9*=_-]+\]")
 
@@ -45,6 +46,14 @@ def _clean_steam_content(raw_contents: str) -> tuple[str, list[str]]:
     for match in _BBCODE_IMG_SRC_RE.findall(content):
         _add_image(match)
     content = _BBCODE_IMG_SRC_RE.sub("", content)
+
+    # 1.5 解析 Steam 內嵌 YouTube 影片，轉為連結並附上封面縮圖
+    def _replace_yt(m: re.Match[str]) -> str:
+        vid = m.group(1)
+        _add_image(f"https://img.youtube.com/vi/{vid}/hqdefault.jpg")
+        return f"\nhttps://www.youtube.com/watch?v={vid}\n"
+
+    content = _BBCODE_YT_RE.sub(_replace_yt, content)
 
     # 2. 解析 HTML 中的 <img> 並轉換為純文字
     soup = BeautifulSoup(content, "html.parser")
