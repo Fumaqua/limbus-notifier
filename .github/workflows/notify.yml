@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: write # 需要把 sent_items.db 推回 repo
+  actions: write # 需要自我接力觸發下一輪監控
 
 concurrency:
   group: limbus-notifier
@@ -63,3 +64,9 @@ jobs:
           else
             echo "No pending records."
           fi
+
+      - name: Chain next monitoring run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run notify.yml --ref main
