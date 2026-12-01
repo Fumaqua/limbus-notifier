@@ -29,6 +29,25 @@ _STEAM_URL_RE = re.compile(
     re.IGNORECASE,
 )
 _YT_THUMB_RE = re.compile(r"^https?://img\.youtube\.com/vi/", re.IGNORECASE)
+_COPYRIGHT_LINE_RE = re.compile(
+    r"^\s*(?:©|\(c\)|copyright)?\s*\d{0,4}\.?\s*project\s*moon\.?\s*all\s*rights\s*reserved\.?\s*$",
+    re.IGNORECASE,
+)
+_POSITION_LABEL_RE = re.compile(
+    r"^\s*[（(]\s*(?:畫面|圖片|圖中)?(?:左|右|正)?(?:上|下|中|側)?(?:角|方|側|底|頂|邊)(?:浮水印|小字|文字)?\s*[）)]\s*$"
+)
+
+
+def _clean_output(text: str) -> str:
+    """移除模型偶爾輸出的版權浮水印與畫面位置標註。"""
+    kept: list[str] = []
+    for line in text.splitlines():
+        if _COPYRIGHT_LINE_RE.match(line) or _POSITION_LABEL_RE.match(line):
+            continue
+        kept.append(line)
+    cleaned = "\n".join(kept)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned
 
 
 @dataclass(frozen=True)
@@ -187,6 +206,8 @@ class LimbusTranslator:
         strict_ban = (
             "【嚴格禁止項目】\n"
             "- **嚴禁**輸出任何「備註」、「補充說明」、「註：」、「溫馨提示」、免責聲明、寒暄、自我介紹或「若你需要我可以幫你…」等與原文無關的字句。\n"
+            "- **嚴禁**輸出圖片版面位置標註（例如「（畫面右下角）」、「（左上角）」、「（圖片底部）」等）。\n"
+            "- **嚴禁**輸出圖片中的版權聲明與浮水印（例如「© 2026. Project Moon. All rights reserved.」、「All rights reserved.」等）。\n"
             "- 不要重複輸出「來源：」「標題：」「原文連結：」等系統欄位前綴。\n"
         )
 
@@ -274,7 +295,7 @@ class LimbusTranslator:
                 temperature=0.3,
             ),
         )
-        translated_text = (response.text or "").strip()
+        translated_text = _clean_output((response.text or "").strip())
         if not translated_text:
             raise RuntimeError("Gemini API 回傳空白翻譯內容。")
         return translated_text
@@ -341,7 +362,9 @@ class LimbusTranslator:
         if not choices:
             raise RuntimeError(f"API 未回傳 choices：{data}")
 
-        translated_text = (choices[0].get("message", {}).get("content") or "").strip()
+        translated_text = _clean_output(
+            (choices[0].get("message", {}).get("content") or "").strip()
+        )
         if not translated_text:
             raise RuntimeError("LLM API 回傳空白翻譯內容。")
         return translated_text
