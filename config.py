@@ -39,6 +39,12 @@ class Config:
     glossary_path: Path
     gemini_model: str = "gemini-2.5-flash"
 
+    @property
+    def discord_webhook_urls(self) -> list[str]:
+        """DISCORD_WEBHOOK_URL 可填多個網址，以逗號或換行分隔。"""
+        raw = self.discord_webhook_url.replace("\n", ",")
+        return [u.strip() for u in raw.split(",") if u.strip()]
+
     @classmethod
     def from_env(cls) -> "Config":
         """從環境變數建立設定物件。"""

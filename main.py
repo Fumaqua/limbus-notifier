@@ -145,7 +145,8 @@ def main() -> int:
         gemini_api_key=config.gemini_api_key,
         gemini_model=config.gemini_model,
     )
-    notifier = DiscordNotifier(webhook_url=config.discord_webhook_url)
+    notifier = DiscordNotifier(webhook_urls=config.discord_webhook_urls)
+    logger.info("已載入 %d 個 Discord Webhook。", len(notifier.webhook_urls))
 
     if args.once:
         run_once(config, db, translator, notifier)

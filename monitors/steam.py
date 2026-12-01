@@ -13,7 +13,9 @@ from bs4 import BeautifulSoup
 logger = logging.getLogger(__name__)
 
 STEAM_NEWS_API_URL = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
-STEAM_CLAN_IMAGE_BASE = "https://clan.fastly.steamstatic.com/images/"
+STEAM_CLAN_IMAGE_BASE = "https://clan.fastly.steamstatic.com/images"
+# 新版 Steam BBCode：[img src="..."][/img]
+_BBCODE_IMG_SRC_RE = re.compile(r"\[img\s+src=[\"']?([^\"'\]\s]+)[\"']?[^\]]*\](?:\[/img\])?", re.IGNORECASE)
 
 _BBCODE_IMG_RE = re.compile(r"\[img\](.*?)\[/img\]", re.IGNORECASE | re.DOTALL)
 _BBCODE_URL_RE = re.compile(r"\[url=(.*?)\](.*?)\[/url\]", re.IGNORECASE | re.DOTALL)
@@ -36,10 +38,13 @@ def _clean_steam_content(raw_contents: str) -> tuple[str, list[str]]:
             seen_urls.add(cleaned)
             image_urls.append(cleaned)
 
-    # 1. 擷取 BBCode [img]...[/img]
+    # 1. 擷取 BBCode [img]...[/img] 與 [img src="..."]
     for match in _BBCODE_IMG_RE.findall(content):
         _add_image(match)
     content = _BBCODE_IMG_RE.sub("", content)
+    for match in _BBCODE_IMG_SRC_RE.findall(content):
+        _add_image(match)
+    content = _BBCODE_IMG_SRC_RE.sub("", content)
 
     # 2. 解析 HTML 中的 <img> 並轉換為純文字
     soup = BeautifulSoup(content, "html.parser")

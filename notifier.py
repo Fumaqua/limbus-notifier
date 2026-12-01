@@ -12,6 +12,9 @@ logger = logging.getLogger(__name__)
 
 DISCORD_EMBED_SAFE_LIMIT = 3800
 DISCORD_TITLE_LIMIT = 256
+_GALLERY_SIZE = 4  # Discord 單一相簿最多顯示 4 張
+_MAX_IMAGES = 12
+_FALLBACK_URL = "https://store.steampowered.com/news/app/1973530"
 _SOURCE_META = {
     "steam": {"label": "Steam 官方公告", "color": 0x1B2838},
     "twitter": {"label": "X (Twitter) @LimbusCompany_B", "color": 0x1DA1F2},
@@ -67,51 +70,104 @@ def _truncate_title(title: str, suffix: str = "") -> str:
 class DiscordNotifier:
     """透過 Discord Webhook 發送 Embed 卡片並支援自動分段。"""
 
-    def __init__(self, webhook_url: str, chunk_limit: int = DISCORD_EMBED_SAFE_LIMIT) -> None:
-        self.webhook_url = webhook_url
+    def __init__(
+        self,
+        webhook_urls: str | list[str],
+        chunk_limit: int = DISCORD_EMBED_SAFE_LIMIT,
+    ) -> None:
+        if isinstance(webhook_urls, str):
+            webhook_urls = [webhook_urls]
+        self.webhook_urls = [u.strip() for u in webhook_urls if u and u.strip()]
         self.chunk_limit = chunk_limit
 
-    def _post_embed(self, embed: dict[str, Any]) -> None:
-        payload = {"embeds": [embed]}
-        resp = requests.post(self.webhook_url, json=payload, timeout=20)
+    @staticmethod
+    def _post(webhook_url: str, embeds: list[dict[str, Any]]) -> None:
+        payload = {"embeds": embeds}
+        resp = requests.post(webhook_url, json=payload, timeout=20)
         if resp.status_code == 429:
             retry_after = float(resp.json().get("retry_after", 2.0))
             logger.warning("觸發 Discord Rate Limit，等待 %.2f 秒後重試...", retry_after)
             time.sleep(retry_after)
-            resp = requests.post(self.webhook_url, json=payload, timeout=20)
+            resp = requests.post(webhook_url, json=payload, timeout=20)
         resp.raise_for_status()
 
-    def send(self, item: dict[str, Any], translated_text: str) -> None:
-        """將翻譯結果分段推播至 Discord Webhook。"""
+    def build_messages(self, item: dict[str, Any], translated_text: str) -> list[list[dict[str, Any]]]:
+        """組出要發送的訊息清單（每則訊息是一組 Embed）。
+
+        - 文字依換行切段，每段一則訊息。
+        - 原文圖片以 Discord 相簿形式附上：同一則訊息中 url 相同的 Embed 會合併成最多 4 張的圖片牆。
+          前 4 張附在第一則訊息，其餘每 4 張一則，接在文字之後發送。
+        """
         source = item.get("source", "steam").lower()
         meta = _SOURCE_META.get(source, {"label": source.upper(), "color": 0x99AAB5})
         title = (item.get("title") or "Limbus Company 官方情報").strip()
-        url = (item.get("url") or "").strip()
-        image_urls: list[str] = item.get("image_urls") or []
+        url = (item.get("url") or "").strip() or _FALLBACK_URL
+        image_urls: list[str] = (item.get("image_urls") or [])[:_MAX_IMAGES]
         published_at = (item.get("published_at") or "").strip()
 
         chunks = split_text_by_newlines(translated_text, max_length=self.chunk_limit)
         total = len(chunks)
+        image_groups = [
+            image_urls[i : i + _GALLERY_SIZE] for i in range(0, len(image_urls), _GALLERY_SIZE)
+        ]
 
+        messages: list[list[dict[str, Any]]] = []
         for idx, chunk in enumerate(chunks):
-            is_first = idx == 0
             suffix = "" if total == 1 else f" ({idx + 1}/{total})"
             embed: dict[str, Any] = {
                 "title": _truncate_title(title, suffix=suffix),
+                "url": url,
                 "description": chunk,
                 "color": meta["color"],
                 "footer": {"text": f"來源：{meta['label']}"},
             }
+            embeds = [embed]
+            if idx == 0:
+                if published_at:
+                    embed["timestamp"] = published_at
+                if image_groups:
+                    first_group = image_groups[0]
+                    embed["image"] = {"url": first_group[0]}
+                    embeds.extend({"url": url, "image": {"url": u}} for u in first_group[1:])
+            messages.append(embeds)
 
-            if url:
-                embed["url"] = url
-            if is_first and image_urls:
-                embed["image"] = {"url": image_urls[0]}
-            if is_first and published_at:
-                embed["timestamp"] = published_at
+        for n, group in enumerate(image_groups[1:], start=2):
+            embeds = [
+                {
+                    "title": _truncate_title(title, suffix=f"（附圖 {n}/{len(image_groups)}）"),
+                    "url": url,
+                    "color": meta["color"],
+                    "image": {"url": group[0]},
+                }
+            ]
+            embeds.extend({"url": url, "image": {"url": u}} for u in group[1:])
+            messages.append(embeds)
 
-            self._post_embed(embed)
-            logger.info("已發送 Discord Embed (%d/%d): %s", idx + 1, total, title)
+        return messages
 
-            if idx < total - 1:
+    def send(self, item: dict[str, Any], translated_text: str) -> None:
+        """將翻譯結果（含原文圖片）推播至所有 Discord Webhook。
+
+        只要有任一個 Webhook 成功就視為推播完成；全部失敗才拋出例外讓主程式下次重試。
+        """
+        title = (item.get("title") or "").strip()
+        messages = self.build_messages(item, translated_text)
+        success = 0
+
+        for w_idx, webhook_url in enumerate(self.webhook_urls, start=1):
+            try:
+                for m_idx, embeds in enumerate(messages, start=1):
+                    self._post(webhook_url, embeds)
+                    logger.info(
+                        "已發送至 Webhook #%d (%d/%d): %s", w_idx, m_idx, len(messages), title
+                    )
+                    if m_idx < len(messages):
+                        time.sleep(1)
+                success += 1
+            except requests.RequestException:
+                logger.exception("發送至 Webhook #%d 失敗：%s", w_idx, title)
+            if w_idx < len(self.webhook_urls):
                 time.sleep(1)
+
+        if success == 0:
+            raise RuntimeError("所有 Discord Webhook 皆發送失敗。")
