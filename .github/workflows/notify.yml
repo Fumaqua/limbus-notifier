@@ -1,0 +1,54 @@
+name: Limbus Steam Notifier
+
+on:
+  schedule:
+    # 每 10 分鐘檢查一次（UTC 時間；GitHub 排程尖峰時段可能延遲）
+    - cron: "*/10 * * * *"
+  workflow_dispatch: # 允許在 Actions 頁面手動執行
+
+permissions:
+  contents: write # 需要把 sent_items.db 推回 repo
+
+concurrency:
+  group: limbus-notifier
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check Steam and push to Discord
+        env:
+          LLM_PROVIDER: deepseek
+          LLM_BASE_URL: https://api.deepseek.com
+          LLM_MODEL: deepseek-chat
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          STEAM_APP_ID: "1973530"
+          TWITTER_RSS_URL: ""
+        run: python main.py --once
+
+      - name: Save sent records
+        run: |
+          if [ -n "$(git status --porcelain sent_items.db)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add sent_items.db
+            git commit -m "chore: update sent records [skip ci]"
+            git push
+          else
+            echo "No new items."
+          fi
