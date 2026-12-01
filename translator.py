@@ -1,12 +1,14 @@
-"""AI 翻譯與圖片辨識模組（支援 DeepSeek / OpenAI 相容 API / Gemini）。"""
+"""AI 翻譯與圖片辨識模組（支援 DeepSeek / OpenAI 相容 API / Gemini 與標準化推播分類）。"""
 
 from __future__ import annotations
 
 import base64
+from dataclasses import dataclass
 import json
 import logging
 import mimetypes
 from pathlib import Path
+import re
 from typing import Any
 
 import requests
@@ -19,6 +21,77 @@ logger = logging.getLogger(__name__)
 
 _MAX_IMAGES = 12
 _IMAGE_TIMEOUT = 15
+
+_URL_RE = re.compile(r"https?://\S+")
+_HASHTAG_RE = re.compile(r"#\S+")
+_STEAM_URL_RE = re.compile(
+    r"https?://(?:store\.steampowered\.com/news|steamcommunity\.com/(?:games|announcements|ogg))",
+    re.IGNORECASE,
+)
+_YT_THUMB_RE = re.compile(r"^https?://img\.youtube\.com/vi/", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class PostPolicy:
+    """標準化推播分類策略。"""
+
+    post_type: str
+    include_summary: bool
+    scan_images: bool
+
+
+def classify_post(item: dict[str, Any]) -> PostPolicy:
+    """依來源、是否附 Steam 連結、字數與附圖型態決定翻譯與掃圖策略。
+
+    - twitter_steam_bridge: X 附帶 Steam 公告連結（如禮拜一人格技能圖公告）→ 只翻推特文字、不掃圖、無懶人包。
+    - twitter_teaser: X 黑幕圖／短預告（如禮拜二賽季黑幕圖）→ 掃圖辨識台詞／文字、無懶人包。
+    - steam_short_media: Steam 純影片／極短通知（無長文且僅影片封面）→ 不掃圖、無懶人包。
+    - long_announcement: Steam 長文／圖片長文公告，或 X 長文公告 → 掃圖並附 3 點以內懶人包。
+    """
+    source = str(item.get("source") or "steam").lower()
+    text = str(item.get("text") or "")
+    image_urls: list[str] = item.get("image_urls") or []
+
+    meaningful_text = _HASHTAG_RE.sub("", _URL_RE.sub("", text)).strip()
+    has_steam_link = bool(item.get("is_steam_announcement")) or bool(
+        _STEAM_URL_RE.search(text)
+    )
+
+    if source == "twitter":
+        if has_steam_link:
+            return PostPolicy(
+                post_type="twitter_steam_bridge",
+                include_summary=False,
+                scan_images=False,
+            )
+        if len(meaningful_text) < 120:
+            return PostPolicy(
+                post_type="twitter_teaser",
+                include_summary=False,
+                scan_images=bool(image_urls),
+            )
+        return PostPolicy(
+            post_type="long_announcement",
+            include_summary=True,
+            scan_images=bool(image_urls),
+        )
+
+    # Steam 或其他來源
+    only_yt_thumbs = bool(image_urls) and all(
+        _YT_THUMB_RE.match(u) for u in image_urls
+    )
+    if len(meaningful_text) < 120 and (not image_urls or only_yt_thumbs):
+        return PostPolicy(
+            post_type="steam_short_media",
+            include_summary=False,
+            scan_images=False,
+        )
+
+    return PostPolicy(
+        post_type="long_announcement",
+        include_summary=True,
+        scan_images=bool(image_urls),
+    )
 
 
 def _load_glossary(glossary_path: Path) -> dict[str, str]:
@@ -91,27 +164,61 @@ class LimbusTranslator:
         )
         # 合併零協會核心詞條（12罪人、勢力/協會）與 glossary.json（後者優先覆寫）
         self.glossary = {**llc_core, **base_glossary}
-        self.system_prompt = self._build_system_prompt()
-
-    def _build_system_prompt(self) -> str:
-        glossary_lines = "\n".join(
+        self._glossary_block = "\n".join(
             f"- {eng} → {zh}" for eng, zh in self.glossary.items()
         )
-        return (
+        # 保留預設屬性相容性
+        self.system_prompt = self._build_system_prompt(
+            PostPolicy("long_announcement", include_summary=True, scan_images=True)
+        )
+
+    def _build_system_prompt(self, policy: PostPolicy) -> str:
+        base_header = (
             "你是《Limbus Company》（邊獄公司）的專業繁體中文（台灣用語）在地化翻譯員。\n"
-            "請將收到的官方公告或推文（若模型支援圖片輸入，亦包含附圖中的韓文、日文或英文文字）精準翻譯為流暢自然的繁體中文。\n\n"
+            "請將收到的官方情報精準翻譯為流暢自然的繁體中文。\n\n"
             "【都市零協會（LLC）翻譯規範】\n"
             "- 遊戲內專有名詞、12 罪人、勢力／協會、人格、E.G.O 與戰鬥關鍵詞請嚴格對照「都市零協會（LocalizeLimbusCompany）」的譯名。\n"
             "- 參考詞條中若為簡體字（來自零協會原始檔），輸出時請務必統一轉換為**繁體中文**（例如「剑契组」→「劍契組」、「强壮」→「強壯」、「镜像地下城」→「鏡像地下城」）。\n"
             "- 技能與狀態效果用語請依零協會習慣：正面效果層數使用「獲得」，負面效果層數使用「施加」，強度使用「增加 X 級強度」。\n\n"
             "【核心專有名詞對照表（零協會 + 專案詞彙表）】\n"
-            f"{glossary_lines}\n\n"
-            "【輸出格式要求】\n"
-            "1. 開頭必須先提供 3 點以內的「📌 更新懶人包」（條列式重點摘要）。\n"
-            "2. 接著空一行後，提供排版清晰、保留段落與項目符號的繁體中文完整翻譯。\n"
-            "3. 若有附圖且可辨識圖中文字（例如技能組預覽圖、維護公告圖、活動說明圖），請一併辨識並整理翻譯於內文中。\n"
-            "4. 請勿輸出多餘的寒暄、自我介紹或「若你需要我可以幫你…」等客服式結尾，直接輸出翻譯結果。"
+            f"{self._glossary_block}\n\n"
         )
+
+        strict_ban = (
+            "【嚴格禁止項目】\n"
+            "- **嚴禁**輸出任何「備註」、「補充說明」、「註：」、「溫馨提示」、免責聲明、寒暄、自我介紹或「若你需要我可以幫你…」等與原文無關的字句。\n"
+            "- 不要重複輸出「來源：」「標題：」「原文連結：」等系統欄位前綴。\n"
+        )
+
+        if policy.post_type == "long_announcement":
+            format_rules = (
+                "【輸出格式要求（長文／圖片長文公告）】\n"
+                "1. 開頭必須先提供 3 點以內的「📌 更新懶人包」（條列式重點摘要）。\n"
+                "2. 空一行後，提供排版清晰、保留段落與項目符號的繁體中文完整翻譯。\n"
+                "3. 若有附圖（例如技能組預覽圖、維護公告圖、活動說明圖），請完整辨識圖中文字並整理翻譯於內文中。\n\n"
+            )
+        elif policy.post_type == "twitter_steam_bridge":
+            format_rules = (
+                "【輸出格式要求（X 附帶 Steam 連結之導引推文）】\n"
+                "1. **不要**輸出「📌 更新懶人包」。\n"
+                "2. 僅將推文文字內容精準翻譯為繁體中文（保留稀有度標記如 `[000]`、日期與原文 Steam 連結）。\n"
+                "3. 不要猜測或補充未提供的圖片內容。\n\n"
+            )
+        elif policy.post_type == "twitter_teaser":
+            format_rules = (
+                "【輸出格式要求（X 預告／賽季黑幕圖）】\n"
+                "1. **不要**輸出「📌 更新懶人包」。\n"
+                "2. 直接將推文文字及圖片中出現的台詞、標題、日期或角色資訊精準翻譯為繁體中文。\n"
+                "3. 若推文僅有 Hashtag 且圖片中完全沒有文字，僅輸出一句極簡情報句（例如：`官方發布最新預告圖。`），切勿解釋圖片是否有字。\n\n"
+            )
+        else:
+            format_rules = (
+                "【輸出格式要求（簡短影音／預告通知）】\n"
+                "1. **不要**輸出「📌 更新懶人包」。\n"
+                "2. 直接簡潔翻譯公告標題與重點文字，並保留附帶的影片連結。\n\n"
+            )
+
+        return base_header + format_rules + strict_ban
 
     def _build_user_text(self, item: dict[str, Any]) -> str:
         title = item.get("title", "").strip()
@@ -137,32 +244,33 @@ class LimbusTranslator:
             f"{matched_block}"
         )
 
-    def _translate_with_gemini(self, item: dict[str, Any]) -> str:
+    def _translate_with_gemini(self, item: dict[str, Any], policy: PostPolicy) -> str:
         if self.gemini_client is None:
             raise RuntimeError("未設定 GEMINI_API_KEY，無法呼叫 Gemini API。")
 
         prompt_parts: list[Any] = [self._build_user_text(item)]
         image_urls: list[str] = item.get("image_urls") or []
 
-        attached_images = 0
-        for img_url in image_urls[:_MAX_IMAGES]:
-            downloaded = _download_image(img_url)
-            if downloaded is None:
-                continue
-            img_bytes, mime_type = downloaded
-            prompt_parts.append(
-                types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
-            )
-            attached_images += 1
+        if policy.scan_images and image_urls:
+            attached_images = 0
+            for img_url in image_urls[:_MAX_IMAGES]:
+                downloaded = _download_image(img_url)
+                if downloaded is None:
+                    continue
+                img_bytes, mime_type = downloaded
+                prompt_parts.append(
+                    types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
+                )
+                attached_images += 1
 
-        if attached_images > 0:
-            logger.info("已附加 %d 張圖片至 Gemini 多模態請求。", attached_images)
+            if attached_images > 0:
+                logger.info("已附加 %d 張圖片至 Gemini 多模態請求。", attached_images)
 
         response = self.gemini_client.models.generate_content(
             model=self.gemini_model,
             contents=prompt_parts,
             config=types.GenerateContentConfig(
-                system_instruction=self.system_prompt,
+                system_instruction=self._build_system_prompt(policy),
                 temperature=0.3,
             ),
         )
@@ -171,11 +279,13 @@ class LimbusTranslator:
             raise RuntimeError("Gemini API 回傳空白翻譯內容。")
         return translated_text
 
-    def _translate_with_openai_compatible(self, item: dict[str, Any]) -> str:
+    def _translate_with_openai_compatible(
+        self, item: dict[str, Any], policy: PostPolicy
+    ) -> str:
         user_text = self._build_user_text(item)
         image_urls: list[str] = item.get("image_urls") or []
 
-        if self.llm_support_vision and image_urls:
+        if policy.scan_images and self.llm_support_vision and image_urls:
             content_blocks: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
             attached_images = 0
             for img_url in image_urls[:_MAX_IMAGES]:
@@ -192,12 +302,19 @@ class LimbusTranslator:
                 )
                 attached_images += 1
             if attached_images > 0:
-                logger.info("已附加 %d 張圖片至 %s 視覺請求。", attached_images, self.llm_model)
+                logger.info(
+                    "已附加 %d 張圖片至 %s 視覺請求。", attached_images, self.llm_model
+                )
             user_content: str | list[dict[str, Any]] = content_blocks
         else:
-            if image_urls:
+            if image_urls and not policy.scan_images:
                 logger.info(
-                    "目前模型 (%s) 未啟用視覺掃圖 (LLM_SUPPORT_VISION=false)，將僅翻譯文字內容，附圖由 Discord Embed 顯示。",
+                    "分類為 %s，依規範略過圖片掃圖（僅翻譯文字，原圖由 Discord Embed 顯示）。",
+                    policy.post_type,
+                )
+            elif image_urls:
+                logger.info(
+                    "目前模型 (%s) 未啟用視覺掃圖 (LLM_SUPPORT_VISION=false)，將僅翻譯文字內容。",
                     self.llm_model,
                 )
             user_content = user_text
@@ -206,7 +323,7 @@ class LimbusTranslator:
         payload = {
             "model": self.llm_model,
             "messages": [
-                {"role": "system", "content": self.system_prompt},
+                {"role": "system", "content": self._build_system_prompt(policy)},
                 {"role": "user", "content": user_content},
             ],
             "temperature": 0.3,
@@ -230,19 +347,29 @@ class LimbusTranslator:
         return translated_text
 
     def translate(self, item: dict[str, Any]) -> str:
-        """依設定的供應商翻譯公告項目。"""
-        image_urls: list[str] = item.get("image_urls") or []
+        """依標準化分類策略與設定供應商翻譯公告項目。"""
+        policy = classify_post(item)
+        logger.info(
+            "推播分類結果：%s (懶人包=%s, 掃圖=%s)",
+            policy.post_type,
+            policy.include_summary,
+            policy.scan_images,
+        )
 
         if self.provider == "gemini":
-            return self._translate_with_gemini(item)
+            return self._translate_with_gemini(item, policy)
 
         if self.provider == "hybrid":
-            if image_urls and self.gemini_client is not None:
-                logger.info("偵測到 %d 張附圖，hybrid 模式自動切換 Gemini 進行掃圖翻譯。", len(image_urls))
-                return self._translate_with_gemini(item)
-            return self._translate_with_openai_compatible(item)
+            image_urls: list[str] = item.get("image_urls") or []
+            if policy.scan_images and image_urls and self.gemini_client is not None:
+                logger.info(
+                    "偵測到 %d 張附圖，hybrid 模式自動切換 Gemini 進行掃圖翻譯。",
+                    len(image_urls),
+                )
+                return self._translate_with_gemini(item, policy)
+            return self._translate_with_openai_compatible(item, policy)
 
         if self.provider in {"deepseek", "openai_compatible"}:
-            return self._translate_with_openai_compatible(item)
+            return self._translate_with_openai_compatible(item, policy)
 
         raise ValueError(f"不支援的翻譯供應商：{self.provider}")

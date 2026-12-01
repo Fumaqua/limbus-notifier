@@ -16,6 +16,7 @@ from bs4 import BeautifulSoup
 logger = logging.getLogger(__name__)
 
 _TCO_URL_RE = re.compile(r"https?://t\.co/[A-Za-z0-9]+")
+_ANY_URL_RE = re.compile(r"https?://[^\s<>\"']+")
 _USER_AGENT = "LimbusNotifier/1.0 (+https://github.com/limbus-notifier)"
 
 
@@ -56,17 +57,16 @@ def _is_steam_announcement_url(url: str) -> bool:
 
 
 def _expand_tco_links(text: str) -> tuple[str, bool]:
-    """還原內文中的所有 t.co 短網址，並檢查是否包含 Steam 公告連結。"""
+    """還原內文中的所有 t.co 短網址，並檢查內文（含原本已展開網址）是否包含 Steam 公告連結。"""
     tco_links = list(dict.fromkeys(_TCO_URL_RE.findall(text)))
-    has_steam_link = False
     updated_text = text
 
     for short_url in tco_links:
         resolved = resolve_short_url(short_url)
-        if _is_steam_announcement_url(resolved):
-            has_steam_link = True
         updated_text = updated_text.replace(short_url, resolved)
 
+    all_urls = _ANY_URL_RE.findall(updated_text)
+    has_steam_link = any(_is_steam_announcement_url(u) for u in all_urls)
     return updated_text, has_steam_link
 
 
