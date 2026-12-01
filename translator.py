@@ -13,6 +13,8 @@ import requests
 from google import genai
 from google.genai import types
 
+from llc_glossary import load_llc_glossary, match_dynamic_terms
+
 logger = logging.getLogger(__name__)
 
 _MAX_IMAGES = 12
@@ -65,11 +67,12 @@ class LimbusTranslator:
     def __init__(
         self,
         glossary_path: Path,
+        llc_glossary_path: Path | None = None,
         provider: str = "deepseek",
         llm_api_key: str = "",
         llm_base_url: str = "https://api.deepseek.com",
-        llm_model: str = "deepseek-chat",
-        llm_support_vision: bool = False,
+        llm_model: str = "deepseek-flash",
+        llm_support_vision: bool = True,
         gemini_api_key: str = "",
         gemini_model: str = "gemini-2.5-flash",
     ) -> None:
@@ -82,7 +85,12 @@ class LimbusTranslator:
         self.gemini_client = (
             genai.Client(api_key=gemini_api_key) if gemini_api_key else None
         )
-        self.glossary = _load_glossary(glossary_path)
+        base_glossary = _load_glossary(glossary_path)
+        llc_core, self.llc_dynamic = (
+            load_llc_glossary(llc_glossary_path) if llc_glossary_path else ({}, {})
+        )
+        # 合併零協會核心詞條（12罪人、勢力/協會）與 glossary.json（後者優先覆寫）
+        self.glossary = {**llc_core, **base_glossary}
         self.system_prompt = self._build_system_prompt()
 
     def _build_system_prompt(self) -> str:
@@ -90,9 +98,13 @@ class LimbusTranslator:
             f"- {eng} → {zh}" for eng, zh in self.glossary.items()
         )
         return (
-            "你是《Limbus Company》（邊獄巴士公司）的專業繁體中文（台灣用語）在地化翻譯員。\n"
-            "請將收到的官方公告或推文（若模型支援圖片輸入，亦包含附圖中的韓文、日文或英文文字）精準翻譯為流暢自然的台灣繁體中文。\n\n"
-            "【遊戲專有名詞對照表（請務必嚴格遵守）】\n"
+            "你是《Limbus Company》（邊獄公司）的專業繁體中文（台灣用語）在地化翻譯員。\n"
+            "請將收到的官方公告或推文（若模型支援圖片輸入，亦包含附圖中的韓文、日文或英文文字）精準翻譯為流暢自然的繁體中文。\n\n"
+            "【都市零協會（LLC）翻譯規範】\n"
+            "- 遊戲內專有名詞、12 罪人、勢力／協會、人格、E.G.O 與戰鬥關鍵詞請嚴格對照「都市零協會（LocalizeLimbusCompany）」的譯名。\n"
+            "- 參考詞條中若為簡體字（來自零協會原始檔），輸出時請務必統一轉換為**繁體中文**（例如「剑契组」→「劍契組」、「强壮」→「強壯」、「镜像地下城」→「鏡像地下城」）。\n"
+            "- 技能與狀態效果用語請依零協會習慣：正面效果層數使用「獲得」，負面效果層數使用「施加」，強度使用「增加 X 級強度」。\n\n"
+            "【核心專有名詞對照表（零協會 + 專案詞彙表）】\n"
             f"{glossary_lines}\n\n"
             "【輸出格式要求】\n"
             "1. 開頭必須先提供 3 點以內的「📌 更新懶人包」（條列式重點摘要）。\n"
@@ -101,17 +113,28 @@ class LimbusTranslator:
             "4. 請勿輸出多餘的寒暄或自我介紹，直接輸出翻譯結果。"
         )
 
-    @staticmethod
-    def _build_user_text(item: dict[str, Any]) -> str:
+    def _build_user_text(self, item: dict[str, Any]) -> str:
         title = item.get("title", "").strip()
         text = item.get("text", "").strip()
         source = item.get("source", "unknown").upper()
         url = item.get("url", "").strip()
+
+        matched_terms = match_dynamic_terms(f"{title}\n{text}", self.llc_dynamic)
+        matched_block = ""
+        if matched_terms:
+            lines = "\n".join(f"- {eng} → {zh}" for eng, zh in matched_terms.items())
+            matched_block = (
+                "\n\n【本次公告命中的零協會對照詞條（請轉為繁體中文使用）】\n"
+                f"{lines}"
+            )
+            logger.info("本次公告動態命中 %d 筆零協會詞條。", len(matched_terms))
+
         return (
             f"來源：{source}\n"
             f"標題：{title}\n"
             f"原文連結：{url}\n\n"
             f"公告內容：\n{text or '（無純文字內容）'}"
+            f"{matched_block}"
         )
 
     def _translate_with_gemini(self, item: dict[str, Any]) -> str:

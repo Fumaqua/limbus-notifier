@@ -37,6 +37,7 @@ class Config:
     poll_interval_seconds: int
     db_path: Path
     glossary_path: Path
+    llc_glossary_path: Path
     gemini_model: str = "gemini-2.5-flash"
 
     @property
@@ -73,6 +74,7 @@ class Config:
             poll_interval_seconds=poll_interval,
             db_path=BASE_DIR / "sent_items.db",
             glossary_path=BASE_DIR / "glossary.json",
+            llc_glossary_path=BASE_DIR / "llc_glossary.json",
         )
 
     def validate_for_run(self) -> None:

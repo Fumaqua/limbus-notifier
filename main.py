@@ -137,6 +137,7 @@ def main() -> int:
     db = SentItemsDB(config.db_path)
     translator = LimbusTranslator(
         glossary_path=config.glossary_path,
+        llc_glossary_path=config.llc_glossary_path,
         provider=config.llm_provider,
         llm_api_key=config.llm_api_key,
         llm_base_url=config.llm_base_url,

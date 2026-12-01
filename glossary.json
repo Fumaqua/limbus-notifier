@@ -1,10 +1,12 @@
 {
+  "Manager": "經理",
   "Identity": "人格",
   "Identities": "人格",
   "Uptie": "同步",
   "Threadspin": "異想解析",
+  "Threadspinning": "異想解析",
   "E.G.O": "E.G.O",
-  "Mirror Dungeon": "鏡像地牢",
+  "Mirror Dungeon": "鏡像地下城",
   "Refraction Railway": "折射軌道",
   "Luxcavation": "採光",
   "Lunacy": "狂氣",
@@ -29,5 +31,8 @@
   "Clash": "拚點",
   "Coin": "硬幣",
   "Passive": "被動技能",
-  "Support Passive": "支援被動"
+  "Support Passive": "支援被動",
+  "Overclock": "超頻",
+  "Resonance": "共鳴",
+  "Absolute Resonance": "完全共鳴"
 }

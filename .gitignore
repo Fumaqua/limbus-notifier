@@ -1,4 +1,5 @@
 .env
+llc_glossary.json
 __pycache__/
 *.pyc
 # 注意：sent_items.db 需要上傳，GitHub Actions 靠它避免重複推播
