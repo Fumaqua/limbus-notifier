@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -92,8 +93,18 @@ def fetch_steam_news(app_id: str = "1973530", count: int = 5) -> list[dict[str, 
         "appid": app_id,
         "count": count,
         "maxlength": 0,
+        "_t": int(time.time()),
     }
-    response = requests.get(STEAM_NEWS_API_URL, params=params, timeout=20)
+    headers = {
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+    }
+    response = requests.get(
+        STEAM_NEWS_API_URL,
+        params=params,
+        headers=headers,
+        timeout=20,
+    )
     response.raise_for_status()
     payload = response.json()
 
