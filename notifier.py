@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import logging
 import time
 from typing import Any
@@ -67,6 +69,25 @@ def _truncate_title(title: str, suffix: str = "") -> str:
     return f"{title[: max_base - 3]}...{suffix}"
 
 
+def _format_discord_timestamp(published_at: str) -> str:
+    """將原文發佈時間轉換為 Discord 原生動態時間戳字串。"""
+    raw = published_at.strip()
+    if not raw:
+        return ""
+    dt: datetime | None = None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            dt = parsedate_to_datetime(raw)
+        except (TypeError, ValueError):
+            return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    ts = int(dt.timestamp())
+    return f"🕒 原文時間：<t:{ts}:f>（<t:{ts}:R>）"
+
+
 class DiscordNotifier:
     """透過 Discord Webhook 發送 Embed 卡片並支援自動分段。"""
 
@@ -105,7 +126,10 @@ class DiscordNotifier:
         image_urls: list[str] = (item.get("image_urls") or [])[:_MAX_IMAGES]
         published_at = (item.get("published_at") or "").strip()
 
-        chunks = split_text_by_newlines(translated_text, max_length=self.chunk_limit)
+        timestamp_header = _format_discord_timestamp(published_at)
+        body = f"{timestamp_header}\n\n{translated_text.strip()}" if timestamp_header else translated_text
+
+        chunks = split_text_by_newlines(body, max_length=self.chunk_limit)
         total = len(chunks)
         image_groups = [
             image_urls[i : i + _GALLERY_SIZE] for i in range(0, len(image_urls), _GALLERY_SIZE)
