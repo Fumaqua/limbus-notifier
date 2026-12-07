@@ -12,7 +12,7 @@ import requests
 
 logger = logging.getLogger(__name__)
 
-DISCORD_EMBED_SAFE_LIMIT = 3800
+DISCORD_EMBED_SAFE_LIMIT = 2000
 DISCORD_TITLE_LIMIT = 256
 _GALLERY_SIZE = 4  # Discord 單一相簿最多顯示 4 張
 _MAX_IMAGES = 12
@@ -110,6 +110,8 @@ class DiscordNotifier:
             logger.warning("觸發 Discord Rate Limit，等待 %.2f 秒後重試...", retry_after)
             time.sleep(retry_after)
             resp = requests.post(webhook_url, json=payload, timeout=20)
+        if not resp.ok:
+            logger.error("Discord Webhook 回應異常 (%s): %s", resp.status_code, resp.text[:500])
         resp.raise_for_status()
 
     def build_messages(self, item: dict[str, Any], translated_text: str) -> list[list[dict[str, Any]]]:
@@ -135,6 +137,7 @@ class DiscordNotifier:
             image_urls[i : i + _GALLERY_SIZE] for i in range(0, len(image_urls), _GALLERY_SIZE)
         ]
 
+        attach_first_gallery = total == 1 and bool(image_groups)
         messages: list[list[dict[str, Any]]] = []
         for idx, chunk in enumerate(chunks):
             suffix = "" if total == 1 else f" ({idx + 1}/{total})"
@@ -149,13 +152,15 @@ class DiscordNotifier:
             if idx == 0:
                 if published_at:
                     embed["timestamp"] = published_at
-                if image_groups:
+                if attach_first_gallery:
                     first_group = image_groups[0]
                     embed["image"] = {"url": first_group[0]}
                     embeds.extend({"url": url, "image": {"url": u}} for u in first_group[1:])
             messages.append(embeds)
 
-        for n, group in enumerate(image_groups[1:], start=2):
+        remaining_groups = image_groups[1:] if attach_first_gallery else image_groups
+        start_idx = 2 if attach_first_gallery else 1
+        for n, group in enumerate(remaining_groups, start=start_idx):
             embeds = [
                 {
                     "title": _truncate_title(title, suffix=f"（附圖 {n}/{len(image_groups)}）"),
