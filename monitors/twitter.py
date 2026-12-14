@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from calendar import timegm
 from datetime import datetime, timezone
 from typing import Any
@@ -77,8 +78,13 @@ def fetch_twitter_news(rss_url: str, count: int = 5) -> list[dict[str, Any]]:
 
     response = requests.get(
         rss_url,
+        params={"_t": int(time.time())},
         timeout=20,
-        headers={"User-Agent": _USER_AGENT},
+        headers={
+            "User-Agent": _USER_AGENT,
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+        },
     )
     response.raise_for_status()
 
